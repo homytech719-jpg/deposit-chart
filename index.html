@@ -123,7 +123,7 @@
     }
     .chart-wrapper {
       position: relative;
-      height: 680px;
+      height: 760px;
       min-width: 100%;
     }
     
@@ -246,7 +246,7 @@
 
     <!-- 新增項目面板 -->
     <div class="add-panel">
-      <div class="add-panel-title">➕ 新增項目（支援按 Enter 鍵分行備註）</div>
+      <div class="add-panel-title">➕ 新增項目（支援按 Enter 鍵分行備註，長文字亦會自動分段不重疊）</div>
       <div class="form-row">
         <div class="form-group">
           <label for="inputDate">日期 (選擇日期，預設今日)</label>
@@ -585,13 +585,44 @@
     }
   });
 
-  // ⭐ 向上箭頭與對話框備註卡片繪製 Plugin ⭐
+  // 自動分段換行輔助函式（保留使用者手動 Enter 分行，同時把過長的單行自動切段）
+  function wrapNoteText(ctx, rawText, maxLineWidth) {
+    const paragraphs = rawText.split('\n');
+    const resultLines = [];
+
+    paragraphs.forEach(p => {
+      const trimmed = p.trim();
+      if (!trimmed) return;
+
+      let currentLine = '';
+      for (let i = 0; i < trimmed.length; i++) {
+        const char = trimmed[i];
+        const testLine = currentLine + char;
+        if (ctx.measureText(testLine).width > maxLineWidth && currentLine.length > 0) {
+          resultLines.push(currentLine);
+          currentLine = char;
+        } else {
+          currentLine = testLine;
+        }
+      }
+      if (currentLine) {
+        resultLines.push(currentLine);
+      }
+    });
+
+    return resultLines;
+  }
+
+  // ⭐ 向上箭頭與自動分段防重疊對話框卡片繪製 Plugin ⭐
   const markerPlugin = {
     id: 'markerPlugin',
     afterDatasetsDraw(chart) {
       const { ctx } = chart;
       const metaHongming = chart.getDatasetMeta(1);
       
+      // 記錄已繪製的備註卡片範圍 [left, right, top, bottom]，用來自動避開重疊
+      const placedBoxes = [];
+
       chartRecords.forEach((item, index) => {
         const elemH = metaHongming.data[index];
         if (!elemH) return;
@@ -623,31 +654,72 @@
           ctx.restore();
         }
 
-        // 2. 繪製「向上箭頭 + 多行對話框卡片」（完全避開傾斜日期）
+        // 2. 繪製「向上箭頭 + 自動分段多行對話框卡片」（高低錯落完全不重疊）
         if (item.note && item.note.trim() !== '') {
           ctx.save();
-          const lines = item.note.split('\n').map(l => l.trim()).filter(l => l.length > 0);
-          if (lines.length > 0) {
-            ctx.font = 'bold 11px sans-serif';
-            ctx.textAlign = 'center';
-            ctx.textBaseline = 'middle';
+          ctx.font = 'bold 11px sans-serif';
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
 
+          // 限制每行最大寬度 115px（約 10~11 個中文字），超過自動分段換行
+          const lines = wrapNoteText(ctx, item.note, 115);
+
+          if (lines.length > 0) {
             let maxW = 0;
             lines.forEach(line => {
               const w = ctx.measureText(line).width;
               if (w > maxW) maxW = w;
             });
 
-            const lineHeight = 16;
+            const lineHeight = 15;
             const boxPaddingX = 8;
             const boxPaddingY = 5;
-            const boxWidth = Math.max(maxW + boxPaddingX * 2, 75);
+            const boxWidth = Math.max(maxW + boxPaddingX * 2, 70);
             const boxHeight = lines.length * lineHeight + boxPaddingY * 2;
 
-            // 往下推至日期下方（不遮擋 45 度旋轉的日期字樣）
-            const startY = chart.scales.y.bottom + 62;
-            const arrowTipY = startY - 7;
+            // 箭頭尖端永遠固定在傾斜日期正下方
+            const arrowTipY = chart.scales.y.bottom + 55;
+            let startY = arrowTipY + 7;
+
+            // 檢查左右是否會超出畫布右邊界，若超出則稍微向左微調卡片本體（箭頭仍對準原日期 X 軸）
+            const chartRightLimit = chart.width - 12;
+            let boxCenterX = x;
+            if (boxCenterX + boxWidth / 2 > chartRightLimit) {
+              boxCenterX = chartRightLimit - boxWidth / 2;
+            }
+            if (boxCenterX - boxWidth / 2 < 10) {
+              boxCenterX = 10 + boxWidth / 2;
+            }
+
+            let boxLeft = boxCenterX - boxWidth / 2;
+            let boxRight = boxCenterX + boxWidth / 2;
+
+            // 自動偵測是否與前面已畫出的卡片重疊，若重疊則自動往下推開
+            let hasOverlap = true;
+            while (hasOverlap) {
+              hasOverlap = false;
+              for (const prev of placedBoxes) {
+                const horizontalOverlap = (boxLeft - 4 < prev.right) && (boxRight + 4 > prev.left);
+                const verticalOverlap = (startY - 4 < prev.bottom) && (startY + boxHeight + 4 > prev.top);
+                if (horizontalOverlap && verticalOverlap) {
+                  startY = prev.bottom + 8;
+                  hasOverlap = true;
+                  break;
+                }
+              }
+            }
+
+            // 記錄這張卡片的佔用範圍
+            placedBoxes.push({
+              left: boxLeft,
+              right: boxRight,
+              top: startY,
+              bottom: startY + boxHeight
+            });
+
             const arrowWidth = 10;
+            // 確保箭頭底部連接點在卡片頂部範圍內
+            const arrowBaseX = Math.max(boxLeft + 10, Math.min(boxRight - 10, x));
 
             // 繪製向上箭頭 + 圓角矩形一體成型對話框
             ctx.fillStyle = '#fef3c7';
@@ -656,37 +728,37 @@
 
             ctx.beginPath();
             // 頂部左半段
-            ctx.moveTo(x - boxWidth / 2 + 5, startY);
-            ctx.lineTo(x - arrowWidth / 2, startY);
-            // 向上尖角箭頭
+            ctx.moveTo(boxLeft + 5, startY);
+            ctx.lineTo(arrowBaseX - arrowWidth / 2, startY);
+            // 向上尖角箭頭（指向日期下方）
             ctx.lineTo(x, arrowTipY);
-            ctx.lineTo(x + arrowWidth / 2, startY);
+            ctx.lineTo(arrowBaseX + arrowWidth / 2, startY);
             // 頂部右半段
-            ctx.lineTo(x + boxWidth / 2 - 5, startY);
+            ctx.lineTo(boxRight - 5, startY);
             // 右上圓角
-            ctx.arcTo(x + boxWidth / 2, startY, x + boxWidth / 2, startY + 5, 5);
+            ctx.arcTo(boxRight, startY, boxRight, startY + 5, 5);
             // 右側邊
-            ctx.lineTo(x + boxWidth / 2, startY + boxHeight - 5);
+            ctx.lineTo(boxRight, startY + boxHeight - 5);
             // 右下圓角
-            ctx.arcTo(x + boxWidth / 2, startY + boxHeight, x + boxWidth / 2 - 5, startY + boxHeight, 5);
+            ctx.arcTo(boxRight, startY + boxHeight, boxRight - 5, startY + boxHeight, 5);
             // 底部邊
-            ctx.lineTo(x - boxWidth / 2 + 5, startY + boxHeight);
+            ctx.lineTo(boxLeft + 5, startY + boxHeight);
             // 左下圓角
-            ctx.arcTo(x - boxWidth / 2, startY + boxHeight, x - boxWidth / 2, startY + boxHeight - 5, 5);
+            ctx.arcTo(boxLeft, startY + boxHeight, boxLeft, startY + boxHeight - 5, 5);
             // 左側邊
-            ctx.lineTo(x - boxWidth / 2, startY + 5);
+            ctx.lineTo(boxLeft, startY + 5);
             // 左上圓角
-            ctx.arcTo(x - boxWidth / 2, startY, x - boxWidth / 2 + 5, startY, 5);
+            ctx.arcTo(boxLeft, startY, boxLeft + 5, startY, 5);
             ctx.closePath();
 
             ctx.fill();
             ctx.stroke();
 
-            // 逐行繪製文字
+            // 逐行繪製分段後的文字
             ctx.fillStyle = '#92400e';
             lines.forEach((line, lIdx) => {
               const textY = startY + boxPaddingY + (lIdx + 0.5) * lineHeight;
-              ctx.fillText(line, x, textY);
+              ctx.fillText(line, boxCenterX, textY);
             });
           }
           ctx.restore();
@@ -721,8 +793,8 @@
 
   function adjustChartSize() {
     const wrapper = document.getElementById('chartWrapper');
-    const minBarWidth = 65;
-    const requiredWidth = Math.max(chartRecords.length * minBarWidth + 140, 1000);
+    const minBarWidth = 75;
+    const requiredWidth = Math.max(chartRecords.length * minBarWidth + 180, 1000);
     wrapper.style.width = `${requiredWidth}px`;
   }
 
@@ -741,7 +813,7 @@
               data: chartRecords.map(r => r.fubao),
               backgroundColor: '#3b82f6',
               stack: 'stack0',
-              barPercentage: 0.75,
+              barPercentage: 0.72,
               categoryPercentage: 0.85,
               datalabels: {
                 align: 'center',
@@ -758,7 +830,7 @@
               data: chartRecords.map(r => r.hongming),
               backgroundColor: '#ef4444',
               stack: 'stack0',
-              barPercentage: 0.75,
+              barPercentage: 0.72,
               categoryPercentage: 0.85,
               datalabels: {
                 align: 'top',
@@ -776,7 +848,7 @@
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          layout: { padding: { top: 60, right: 40, bottom: 95, left: 15 } },
+          layout: { padding: { top: 60, right: 75, bottom: 165, left: 15 } },
           plugins: {
             legend: { position: 'top', labels: { font: { size: 14, weight: 'bold' } } },
             tooltip: {
