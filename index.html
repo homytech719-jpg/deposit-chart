@@ -272,7 +272,7 @@
 
     <!-- 新增項目面板 -->
     <div class="add-panel">
-      <div class="add-panel-title">➕ 新增項目（支援按 Enter 鍵分行備註，長文字亦會自動分段不重疊）</div>
+      <div class="add-panel-title">➕ 新增項目（支援按 Enter 鍵分行備註，相鄰備註會自動分層上下錯開不重疊）</div>
       <div class="form-row">
         <div class="form-group">
           <label for="inputDate">日期 (選擇日期，預設今日)</label>
@@ -397,7 +397,6 @@
   const yearSelect = document.getElementById('yearSelect');
   const pageTitle = document.getElementById('pageTitle');
 
-  // 目前選擇的年度工作表名稱（預設抓今年，若無則抓 2026）
   let currentSheet = String(new Date().getFullYear());
 
   function updateTitleDisplay(yearStr) {
@@ -422,11 +421,9 @@
     if (e.key === 'Enter') checkPassword();
   });
 
-  // 切換年度下拉選單事件
   yearSelect.addEventListener('change', () => {
     currentSheet = yearSelect.value;
     updateTitleDisplay(currentSheet);
-    // 同步調整新增面板的預設年份
     const today = new Date();
     const mm = String(today.getMonth() + 1).padStart(2, '0');
     const dd = String(today.getDate()).padStart(2, '0');
@@ -480,12 +477,10 @@
       const res = await fetch(`${APPS_SCRIPT_URL}?sheet=${encodeURIComponent(targetSheet)}&t=${Date.now()}`);
       const payload = await res.json();
 
-      // 相容新舊格式回傳
       const rows = Array.isArray(payload) ? payload : (payload.records || []);
       const availableSheets = payload.availableSheets || ['2026', '2027'];
       const actualSheet = payload.currentSheet || targetSheet;
 
-      // 動態更新下拉選單選項（試算表有幾個年度分頁就會自動列出來）
       if (availableSheets.length > 0) {
         yearSelect.innerHTML = '';
         availableSheets.forEach(yr => {
@@ -658,35 +653,7 @@
     }
   });
 
-  // 自動分段換行輔助函式
-  function wrapNoteText(ctx, rawText, maxLineWidth) {
-    const paragraphs = rawText.split('\n');
-    const resultLines = [];
-
-    paragraphs.forEach(p => {
-      const trimmed = p.trim();
-      if (!trimmed) return;
-
-      let currentLine = '';
-      for (let i = 0; i < trimmed.length; i++) {
-        const char = trimmed[i];
-        const testLine = currentLine + char;
-        if (ctx.measureText(testLine).width > maxLineWidth && currentLine.length > 0) {
-          resultLines.push(currentLine);
-          currentLine = char;
-        } else {
-          currentLine = testLine;
-        }
-      }
-      if (currentLine) {
-        resultLines.push(currentLine);
-      }
-    });
-
-    return resultLines;
-  }
-
-  // 向上箭頭與自動分段防重疊對話框卡片繪製 Plugin
+  // ⭐ 保持原本橫向完整文字 + 重疊自動往下分層錯落 Plugin ⭐
   const markerPlugin = {
     id: 'markerPlugin',
     afterDatasetsDraw(chart) {
@@ -725,14 +692,15 @@
           ctx.restore();
         }
 
-        // 2. 繪製「向上箭頭 + 自動分段多行對話框卡片」
+        // 2. 繪製「向上箭頭 + 保持原橫向分段、重疊自動往下分層的對話框卡片」
         if (item.note && item.note.trim() !== '') {
           ctx.save();
           ctx.font = 'bold 11px sans-serif';
           ctx.textAlign = 'center';
           ctx.textBaseline = 'middle';
 
-          const lines = wrapNoteText(ctx, item.note, 115);
+          // 完全尊重你輸入的 Enter 分行，不強行切斷單行文字
+          const lines = item.note.split('\n').map(l => l.trim()).filter(l => l.length > 0);
 
           if (lines.length > 0) {
             let maxW = 0;
@@ -741,15 +709,17 @@
               if (w > maxW) maxW = w;
             });
 
-            const lineHeight = 15;
+            const lineHeight = 16;
             const boxPaddingX = 8;
             const boxPaddingY = 5;
-            const boxWidth = Math.max(maxW + boxPaddingX * 2, 70);
+            const boxWidth = Math.max(maxW + boxPaddingX * 2, 75);
             const boxHeight = lines.length * lineHeight + boxPaddingY * 2;
 
+            // 箭頭尖端永遠固定在該日期正下方
             const arrowTipY = chart.scales.y.bottom + 55;
             let startY = arrowTipY + 7;
 
+            // 防止超出畫布左右邊界（箭頭尖端仍精準指回原日期 x）
             const chartRightLimit = chart.width - 12;
             let boxCenterX = x;
             if (boxCenterX + boxWidth / 2 > chartRightLimit) {
@@ -759,14 +729,15 @@
               boxCenterX = 10 + boxWidth / 2;
             }
 
-            let boxLeft = boxCenterX - boxWidth / 2;
-            let boxRight = boxCenterX + boxWidth / 2;
+            const boxLeft = boxCenterX - boxWidth / 2;
+            const boxRight = boxCenterX + boxWidth / 2;
 
+            // 若與前面（較舊日期）已畫出的卡片重疊，自動往下一層擺放
             let hasOverlap = true;
             while (hasOverlap) {
               hasOverlap = false;
               for (const prev of placedBoxes) {
-                const horizontalOverlap = (boxLeft - 4 < prev.right) && (boxRight + 4 > prev.left);
+                const horizontalOverlap = (boxLeft - 6 < prev.right) && (boxRight + 6 > prev.left);
                 const verticalOverlap = (startY - 4 < prev.bottom) && (startY + boxHeight + 4 > prev.top);
                 if (horizontalOverlap && verticalOverlap) {
                   startY = prev.bottom + 8;
@@ -776,6 +747,7 @@
               }
             }
 
+            // 記錄此卡片佔用的空間範圍
             placedBoxes.push({
               left: boxLeft,
               right: boxRight,
@@ -786,6 +758,7 @@
             const arrowWidth = 10;
             const arrowBaseX = Math.max(boxLeft + 10, Math.min(boxRight - 10, x));
 
+            // 繪製一體成型向上箭頭（當卡片被往下推到第二層時，箭頭會自動拉長連回上方日期）
             ctx.fillStyle = '#fef3c7';
             ctx.strokeStyle = '#f59e0b';
             ctx.lineWidth = 1.2;
@@ -808,6 +781,7 @@
             ctx.fill();
             ctx.stroke();
 
+            // 繪製完整橫排文字
             ctx.fillStyle = '#92400e';
             lines.forEach((line, lIdx) => {
               const textY = startY + boxPaddingY + (lIdx + 0.5) * lineHeight;
@@ -901,7 +875,7 @@
         options: {
           responsive: true,
           maintainAspectRatio: false,
-          layout: { padding: { top: 60, right: 75, bottom: 165, left: 15 } },
+          layout: { padding: { top: 60, right: 85, bottom: 175, left: 15 } },
           plugins: {
             legend: { position: 'top', labels: { font: { size: 14, weight: 'bold' } } },
             tooltip: {
